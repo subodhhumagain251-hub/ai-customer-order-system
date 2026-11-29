@@ -1,5 +1,6 @@
 from fastapi import FastAPI ,HTTPException,status,Response
-from pydantic import BaseModel 
+from typing import Literal 
+from pydantic import BaseModel ,Field
 from ai_extractor import extract_order_from_txt 
 
 from database import(
@@ -12,7 +13,10 @@ from database import(
     get_order_by_id,
     update_order_status,
     delete_order, 
-    calculate_metrics_from_db
+    calculate_metrics_from_db,
+    create_quote,
+    confirmed_order,
+    process_payment
     
 
 
@@ -34,6 +38,10 @@ class StatusUpdate(BaseModel):
 
 class NaturalOrderRequest(BaseModel):
     message:str 
+class PaymentRequest(BaseModel):
+    provider:Literal["eSewa","Khalti"]
+    transaction_id:str=Field(... ,min_length=3)
+    amount: float = Field(..., gt=0)
 
 @app.post("/orders/ai", status_code=status.HTTP_201_CREATED)
 def create_ai_order(payload: NaturalOrderRequest, response: Response):
@@ -50,7 +58,7 @@ def create_ai_order(payload: NaturalOrderRequest, response: Response):
             "reply": f"Hi! Here is what we currently have in stock: {', '.join(in_stock)}. Which item and quantity would you like to order?",
         }
 
-    result = create_order_with_inventory(
+    result = create_quote(
         extracted["customer"],
         extracted["product"],
         extracted["quantity"],
@@ -59,12 +67,11 @@ def create_ai_order(payload: NaturalOrderRequest, response: Response):
         raise HTTPException(status_code=400, detail=result["error"])
 
     return {
-        "status": "order_created",
-        "message": "AI order created successfully!",
-        "reply": f"Thank you {result['customer']}! Order #{result['order_id']} for {result['quantity']}x {result['product']} is confirmed. Total: Rs. {result['total_price']}.",
+        "status": "quoted",
+        "message": "Order quote created! Confirmation required.",
+        "reply": f"Hi {result['customer']}! Quote #{result['order_id']} for {result['quantity']}x {result['product']} is Rs. {result['total_price']}. Please confirm order #{result['order_id']} to reserve stock.",
         "order": result,
     }
-    
 @app.get("/orders")
 def get_orders():
     return get_all_orders()
@@ -83,8 +90,18 @@ def get_order(order_id: int):
     return found 
 
 
-
-
+@app.post("/orders/{order_id}/pay")
+def payments(order_id:int, payment:PaymentRequest):
+    result=process_payment(order_id,payment.provider,payment.transaction_id,payment.amount)
+    
+    if not result["success"]:
+    
+        if "missing" in result["error"].lower():
+            raise HTTPException(status_code=404,detail=result["error"])
+            
+        raise HTTPException(status_code=400,detail=result["error"])
+        
+    return {"status": "paid", "reply": f"Payment of Rs. {result['amount_paid']} received via {result['provider']}! Order #{result['order_id']} is now PAID.", "payment": result}
 @app.post("/orders",status_code=status.HTTP_201_CREATED)
 def create_order(new_order: OrderCreate):
     if new_order.quantity <= 0:
@@ -118,3 +135,18 @@ def cancel_order(order_id: int):
     if not deleted:
         raise HTTPException(status_code=404, detail="Order not found")
     return {"message": f"Order {order_id} has been deleted successfully from database!"}
+@app.post("/orders/{order_id}/confirm")
+def confirm_customer_order(order_id:int):
+    result=confirmed_order(order_id)
+    if not result["success"]:
+
+        if "missing" in result["error"].lower():
+             raise HTTPException(status_code=404,detail=result["error"])
+        
+        raise HTTPException(status_code=400,detail=result["error"])
+    
+    return{
+        "status": "order_confirmed",
+        "reply": f"Order #{result['order_id']} for {result['quantity']}x {result['product']} is confirmed! Total: Rs. {result['total_price']}.",
+        "order": result,
+    }
