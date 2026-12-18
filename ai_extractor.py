@@ -29,19 +29,35 @@ You must respond ONLY with a raw JSON object with these exact keys:
 - "quantity": integer (number of items as an integer, default to 1 if not specified)
 
 Do not add any explanation or markdown formatting. Output pure JSON only."""
-
-    response = client.chat.completions.create(
-        model="openai/gpt-oss-20b",
-        messages=[
+     
+    try:      
+        response = client.chat.completions.create(
+            model="openai/gpt-oss-20b",
+            messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": str(message)},
         ],
-        response_format={"type": "json_object"},
-        temperature=0.0,
-    )
+            response_format={"type": "json_object"},
+            temperature=0.0,
+        )
+        data = json.loads(response.choices[0].message.content)
+    except Exception as e:
+        print(f"Error during AI extraction: {e}")
+        return {
+            "intent": "ERROR",
+            "is_order": False,
+            "customer": "Customer",
+            "product": "",
+            "quantity": 0,
+            "error":str(e)
 
-    data = json.loads(response.choices[0].message.content)
-    data["is_order"] = bool(data.get("is_order", False))
+        }
+    
+    intent = str(data.get("intent") or "INQUIRY").strip().upper()
+    if intent not in ("ORDER","INQUIRY","INCOMPLETE"):
+        intent= 'INQUIRY'
+    data["intent"]=intent
+    data["is_order"]=(intent == "ORDER")
     data["customer"] = (data.get("customer") or "Customer").strip()
     data["product"] = (data.get("product") or "").strip()
 
@@ -49,6 +65,8 @@ Do not add any explanation or markdown formatting. Output pure JSON only."""
         data["quantity"] = int(data.get("quantity") or 1)
     except (ValueError, TypeError):
         data["quantity"] = 1
+    if intent != "ORDER":
+        data["quantity"] = 0 
 
     return data
 

@@ -1,7 +1,11 @@
 import sqlite3
+from pathlib import Path
+DB_PATH = Path(__file__).resolve().parent / "orders.db"
 from datetime import datetime
+
+
 def init_db():
-    conn = sqlite3.connect("orders.db")
+    conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute("PRAGMA journal_mode=WAL;")
     cursor.execute(""" 
@@ -46,7 +50,7 @@ def init_db():
     print("Database and 'orders' table initialized successfully")
   
 def get_all_products():
-    conn =sqlite3.connect("orders.db")
+    conn =sqlite3.connect(DB_PATH)
     conn.row_factory=sqlite3.Row
     cursor= conn.cursor()
     cursor.execute("SELECT * FROM products")
@@ -56,7 +60,7 @@ def get_all_products():
 
 
 def add_order_to_db(customer, product, quantity, price):
-    conn = sqlite3.connect("orders.db")
+    conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute(""" 
         INSERT INTO orders (customer, product, quantity, price)
@@ -71,44 +75,44 @@ def create_order_with_inventory(customer, product_name, quantity):
     if quantity <= 0:
         return {"success": False, "error": "Quantity must be greater than 0"}
 
-    conn = sqlite3.connect("orders.db")
+    conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
 
-    cursor.execute(
+        cursor.execute(
         "SELECT * FROM products WHERE name = ? COLLATE NOCASE",
         (product_name,)
     )
-    product = cursor.fetchone()
+        product = cursor.fetchone()
 
-    if product is None:
-        conn.close()
-        return {"success": False, "error": "Product not found in store catalog"}
+        if product is None:
+            
+            return {"success": False, "error": "Product not found in store catalog"}
 
     # Atomic stock check + deduction (replaces your old new_stock & UPDATE lines)
-    cursor.execute(
-        "UPDATE products SET stock = stock - ? WHERE product_id = ? AND stock >= ?",
-        (quantity, product["product_id"], quantity),
+        cursor.execute(
+            "UPDATE products SET stock = stock - ? WHERE product_id = ? AND stock >= ?",
+            (quantity, product["product_id"], quantity),
     )
-    if cursor.rowcount == 0:
-        conn.close()
-        return {"success": False, "error": f"Insufficient stock! Only {product['stock']} available."}
+        if cursor.rowcount == 0:
+           
+            return {"success": False, "error": f"Insufficient stock! Only {product['stock']} available."}
 
-    new_stock = product["stock"] - quantity
-    official_price = product["price"]
+        new_stock = product["stock"] - quantity
+        official_price = product["price"]
 
-    cursor.execute(
+        cursor.execute(
         """
         INSERT INTO orders (customer, product, quantity, price, status)
         VALUES (?, ?, ?, ?, "PENDING")
         """,
         (customer, product["name"], quantity, official_price),
     )
-    order_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
-
-    return {
+        order_id = cursor.lastrowid
+        conn.commit()
+    
+        return {
         "success": True,
         "order_id": order_id,
         "customer": customer,
@@ -118,8 +122,14 @@ def create_order_with_inventory(customer, product_name, quantity):
         "total_price": (quantity * official_price),
         "remaining_stock": new_stock,
     }
+    except Exception as e:
+        conn.rollback()
+        return{"success":False,"error":f"Database error: {str(e)}"}
+    finally:
+        conn.close()
+
 def get_all_orders():
-    conn = sqlite3.connect("orders.db")
+    conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM orders")
@@ -134,7 +144,7 @@ def get_all_orders():
 
 
 def get_order_by_id(order_id):
-    conn = sqlite3.connect("orders.db")
+    conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)) 
@@ -146,28 +156,37 @@ def get_order_by_id(order_id):
     return dict(row)
 
 
-def update_order_status(order_id, new_status):
-    conn = sqlite3.connect("orders.db")
-    cursor = conn.cursor()
-    cursor.execute("UPDATE orders SET status = ? WHERE order_id = ?", (new_status, order_id))
-    conn.commit()
-    rows_affected = cursor.rowcount 
-    conn.close()
-    return rows_affected > 0
-
-
 def delete_order(order_id):
-    conn = sqlite3.connect("orders.db") 
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM orders WHERE order_id = ?", (order_id,))
-    conn.commit()
-    rows_affected = cursor.rowcount 
-    conn.close()
-    return rows_affected > 0
+    conn = sqlite3.connect(DB_PATH) 
+    conn.row_factory=sqlite3.Row
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,))
+        
+        order =cursor.fetchone()
+        if order is None :
+            return {"success":False ,"error":"order is missing"}
+        if order["status"] not in  ("QUOTED","PENDING"):
+                return {f"success":False,"error":"Cannot delete order that is {order['status']}"}
+        if order["status"]=="PENDING":
+            cursor.execute("UPDATE products SET stock = stock + ? WHERE name = ? COLLATE NOCASE", (order["quantity"], order["product"]  ))
+        cursor.execute("DELETE FROM orders WHERE order_id =?",(order_id,))
+        conn.commit()
+        return{"success":True ,"stock_restored":order["status"]=='PENDING'}
+    
+        
+        
+    
 
+    except Exception as e:
+        conn.rollback()
+    
+        return {"success": False, "error": f"Database error:{str(e)}"}
+    finally:
+            conn.close()
 
 def calculate_metrics_from_db():
-    conn = sqlite3.connect("orders.db")
+    conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute("""  
         SELECT 
@@ -187,7 +206,8 @@ def calculate_metrics_from_db():
 def create_quote(customer,product_name,quantity):
     if quantity <=0:
         return {"success":False,"error":"Quantity must be greater than zero"}
-    conn =sqlite3.connect("orders.db")
+    conn =sqlite3.connect(DB_PATH)
+
     conn.row_factory=sqlite3.Row
     cursor=conn.cursor()
     cursor.execute("SELECT * FROM products WHERE name = ? COLLATE NOCASE",(product_name,))
@@ -221,40 +241,43 @@ def create_quote(customer,product_name,quantity):
            "status":"QUOTED"}
     
 def confirmed_order(order_id):
-    conn=sqlite3.connect("orders.db")
-    conn.row_factory=sqlite3.Row
-    cursor=conn.cursor()
-    cursor.execute("SELECT * FROM orders where order_id = ?",(order_id,))
+    conn = sqlite3.connect(DB_PATH, timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,))
+        order = cursor.fetchone()
 
-    order=cursor.fetchone()
-    if order is None :
-            conn.close()
-            return {"success":False,"error":"Order is missing "}
-    if order["status"]!="QUOTED":
+        if order is None:
+            return {"success": False, "error": "Order is missing"}
+        if order["status"] != "QUOTED":
+            return {"success": False, "error": f"Order is already {order['status']}, cannot confirm again."}
+
+        cursor.execute(
+            "UPDATE products SET stock = stock - ? WHERE name = ? COLLATE NOCASE AND stock >= ?",
+            (order["quantity"], order["product"], order["quantity"]),
+        )
+        if cursor.rowcount == 0:
+            return {"success": False, "error": "Insufficient stock to confirm order"}
+
+        cursor.execute("UPDATE orders SET status = 'PENDING' WHERE order_id = ?", (order_id,))
+        conn.commit()
+        return {
+            "success": True,
+            "order_id": order_id,
+            "customer": order["customer"],
+            "product": order["product"],
+            "quantity": order["quantity"],
+            "total_price": order["quantity"] * order["price"],
+            "status": "PENDING",
+        }
+    except Exception as e:
+        conn.rollback()
+        return {"success": False, "error": f"Database error: {str(e)}"}
+    finally:
         conn.close()
-        return{"success":False,"error":f"Order is already{order["status"]},cannot confirm again."}
-      
-    cursor.execute("UPDATE products SET stock = stock -? WHERE name = ? COLLATE NOCASE AND stock >=?",
-                   (order["quantity"],order["product"],order["quantity"]))
-
-
-    if cursor.rowcount== 0:
-        conn.close()
-        return{"success":False,"error":"Insufficient stock to confirm order"}
-    cursor.execute("UPDATE orders SET status = 'PENDING' WHERE order_id = ?", (order_id,))
-    conn.commit()
-    conn.close()
-    return{"success":True,
-           'order_id':order_id,
-            "customer":order["customer"],
-            "product":order["product"],
-            "quantity":order["quantity"],
-            "total_price":order["quantity"]*order["price"],
-            "status":"PENDING"}
-
-
 def process_payment(order_id,provider,transaction_id,amount):
-    conn=sqlite3.connect("orders.db",timeout=15.0)
+    conn=sqlite3.connect(DB_PATH,timeout=15.0)
     conn.row_factory=sqlite3.Row
     cursor=conn.cursor()
     
@@ -268,17 +291,22 @@ def process_payment(order_id,provider,transaction_id,amount):
         return{"success":False,"error":"Order is already PAID"}
     if order["status"] !="PENDING":
         conn.close()
-        return{"success":False,"error":f"Order must be PENDING before payment(current:{order["status"]})"}
+        return{"success":False,"error":f"Order must be PENDING before payment(current:{order['status']})"}
     expected_total=order["quantity"]* order["price"]
     if amount  != expected_total:
         conn.close()
         return{"success":False,"error":f"Invalid amount! Expected Rs.{expected_total}"}
     try:
+        cursor.execute("UPDATE orders SET status='PAID' WHERE order_id = ? AND status = 'PENDING'", (order_id,))
         paid_at=datetime.now().isoformat()
+        if cursor.rowcount==0:
+            conn.rollback()
+            
+            conn.close()
+            return {"success": False, "error": "Order was already paid or is not PENDING."}
         cursor.execute(""" 
         INSERT INTO payments(order_id,provider,transaction_id,amount,paid_at)
         VALUES(?,?,?,?,?)""",(order_id,provider,transaction_id,amount,paid_at))
-        cursor.execute("UPDATE orders SET status ='PAID' WHERE order_id=?",(order_id,),)
         conn.commit()
         conn.close()
         return{
@@ -293,28 +321,29 @@ def process_payment(order_id,provider,transaction_id,amount):
 
         }
     except sqlite3.IntegrityError:
+        conn.rollback()
         conn.close()
         return{"success":False,"error":"Duplicate transaction ID!"}
+def get_order_receipt_data(order_id):
+    
+    conn=sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor=conn.cursor()
+
+    cursor.execute("""SELECT o.order_id,o.customer,o.product,o.quantity,o.price,o.status,
+    p.provider,p.transaction_id,p.paid_at FROM orders o 
+    LEFT JOIN payments p ON o.order_id=p.order_id WHERE o.order_id=?""",(order_id,))
+    row= cursor.fetchone()
+    conn.close()
+    if row is None:
+        return None 
+    return dict(row)
+
 
 if __name__ == "__main__":
     init_db()
 
 
-    print("\n1. INSERTING ORDER")
-    latest_id = add_order_to_db("Amy", "Winter Hoodie", 2, 2050.0)
-
-    print("\n2. READING ALL ORDERS")
-    orders = get_all_orders()
-    for o in orders:
-        print(o)
-
-    print(f"\n3. UPDATING ORDER {latest_id} TO 'PAID'")
-    update_order_status(latest_id, "PAID")
-    print(get_order_by_id(latest_id))
-
-    print(f"\n4. DELETING ORDER {latest_id}")
-    delete_order(latest_id)
-    print("Does it still exist?", get_order_by_id(latest_id))
-
+    
 
     
