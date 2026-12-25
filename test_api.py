@@ -63,32 +63,45 @@ def test_payment_idempotency_and_cannot_delete_paid_order(client):
     del_res=client.delete(f"/orders/{order_id}",headers=headers)
     assert del_res.status_code == 400 
 
-def test_ai_quote_then_confirm_deducts_stock(client,monkeypatch):
+def test_ai_quote_then_confirm_deducts_stock(client, monkeypatch):
     def fake_ai(message):
         return {
             "intent": "ORDER",
             "is_order": True,
             "customer": "Suman",
             "product": "Casual Cap",
-            "quantity": 2
-            }
+            "quantity": 2,
+        }
 
-    monkeypatch.setattr(api,"extract_order_from_txt",fake_ai)
-    quote= client.post("/orders/ai",json={"message":"Suman","product":"Casual Cap please"})
+    monkeypatch.setattr(api, "extract_order_from_txt", fake_ai)
+
+    # 1. Create Quote
+    quote = client.post("/orders/ai", json={"message": "2 casual caps please"})
     assert quote.status_code == 201
-    assert quote.json()["status"]=="quoted"
-    order_id =quote.json()["order"]["order_id"]
-    products =database.get_all_products()
-    cap=next(p for p in products if p["name"]=="Casual Cap")
-    
+    assert quote.json()["status"] == "quoted"
+    order_id = quote.json()["order"]["order_id"]
+
+    # 2. Check stock before confirm (should still be 15)
+    products = database.get_all_products()
+    cap = next(p for p in products if p["name"] == "Casual Cap")
     assert cap["stock"] == 15
 
-    confrim_res=client.post(f"/orders/{order_id}/confirm")
+    # 3. Confirm order with valid delivery payload
+    confirm_payload = {
+        "customer_name": "Suman",
+        "phone": "9812345678",
+        "address": "Kathmandu",
+        "payment_method": "COD",
+    }
+    confrim_res = client.post(f"/orders/{order_id}/confirm", json=confirm_payload)
     assert confrim_res.status_code == 200
-    assert confrim_res.json()["status"] =="order_confirmed"
-    products =database.get_all_products()
-    cap=next(p for p in products if p["name"]=="Casual Cap")
-        
-    assert cap["stock"] == 13 
-    confirm_again = client.post(f"/orders/{order_id}/confirm")
+    assert confrim_res.json()["status"] == "order_confirmed"
+
+    # 4. Check stock after confirm (should be deducted to 13)
+    products = database.get_all_products()
+    cap = next(p for p in products if p["name"] == "Casual Cap")
+    assert cap["stock"] == 13
+
+    # 5. Try confirming again (must fail with 400!)
+    confirm_again = client.post(f"/orders/{order_id}/confirm", json=confirm_payload)
     assert confirm_again.status_code == 400

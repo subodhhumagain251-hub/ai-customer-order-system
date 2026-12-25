@@ -15,6 +15,9 @@ def init_db():
             product TEXT NOT NULL,
             quantity INTEGER NOT NULL,
             price REAL NOT NULL,
+            phone TEXT,
+            address TEXT,
+            payment_method TEXT DEFAULT 'COD',
             status TEXT DEFAULT 'PENDING'
         )
     """)
@@ -240,7 +243,7 @@ def create_quote(customer,product_name,quantity):
            "total_price":quantity*product["price"],
            "status":"QUOTED"}
     
-def confirmed_order(order_id):
+def confirmed_order(order_id, customer_name=None, phone=None, address=None, payment_method="COD"):
     conn = sqlite3.connect(DB_PATH, timeout=15.0)
     conn.row_factory = sqlite3.Row
     try:
@@ -260,15 +263,27 @@ def confirmed_order(order_id):
         if cursor.rowcount == 0:
             return {"success": False, "error": "Insufficient stock to confirm order"}
 
-        cursor.execute("UPDATE orders SET status = 'PENDING' WHERE order_id = ?", (order_id,))
+        final_customer = customer_name if customer_name else order["customer"]
+
+        cursor.execute(
+            """
+            UPDATE orders 
+            SET status = 'PENDING', customer = ?, phone = ?, address = ?, payment_method = ?
+            WHERE order_id = ?
+            """,
+            (final_customer, phone, address, payment_method, order_id),
+        )
         conn.commit()
         return {
             "success": True,
             "order_id": order_id,
-            "customer": order["customer"],
+            "customer": final_customer,
             "product": order["product"],
             "quantity": order["quantity"],
             "total_price": order["quantity"] * order["price"],
+            "phone": phone,
+            "address": address,
+            "payment_method": payment_method,
             "status": "PENDING",
         }
     except Exception as e:
@@ -339,7 +354,71 @@ def get_order_receipt_data(order_id):
         return None 
     return dict(row)
 
+def ship_order(order_id):
+    conn = sqlite3.connect(DB_PATH, timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,))
+        order = cursor.fetchone()
 
+        if order is None:
+            return {"success": False, "error": "Order not found"}
+        if order["status"] not in ("PENDING", "PAID"):
+            return {"success": False, "error": f"Cannot ship order with status '{order['status']}'"}
+
+        cursor.execute("UPDATE orders SET status = 'SHIPPED' WHERE order_id = ?", (order_id,))
+        conn.commit()
+        return {"success": True, "order_id": order_id, "status": "SHIPPED"}
+    except Exception as e:
+        conn.rollback()
+        return {"success": False, "error": f"Database error: {str(e)}"}
+    finally:
+        conn.close()
+
+
+def deliver_order(order_id):
+    conn = sqlite3.connect(DB_PATH, timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,))
+        order = cursor.fetchone()
+
+        if order is None:
+            return {"success": False, "error": "Order not found"}
+        if order["status"] != "SHIPPED":
+            return {"success": False, "error": f"Order must be 'SHIPPED' before delivery (current: '{order['status']}')"}
+
+        cursor.execute("UPDATE orders SET status = 'DELIVERED' WHERE order_id = ?", (order_id,))
+
+        # Automatic Cash on Delivery (COD) payment recording!
+        payment_recorded = False
+        if order["payment_method"] == "COD":
+            paid_at = datetime.now().isoformat()
+            txn_id = f"COD-{order_id}-{int(datetime.now().timestamp())}"
+            total = order["quantity"] * order["price"]
+            cursor.execute(
+                """
+                INSERT INTO payments (order_id, provider, transaction_id, amount, paid_at)
+                VALUES (?, 'COD_CASH', ?, ?, ?)
+                """,
+                (order_id, txn_id, total, paid_at),
+            )
+            payment_recorded = True
+
+        conn.commit()
+        return {
+            "success": True,
+            "order_id": order_id,
+            "status": "DELIVERED",
+            "payment_collected": payment_recorded,
+        }
+    except Exception as e:
+        conn.rollback()
+        return {"success": False, "error": f"Database error: {str(e)}"}
+    finally:
+        conn.close()
 if __name__ == "__main__":
     init_db()
 

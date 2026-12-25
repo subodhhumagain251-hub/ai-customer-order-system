@@ -21,7 +21,10 @@ from database import(
     create_quote,
     confirmed_order,
     process_payment,
-    get_order_receipt_data
+    get_order_receipt_data,
+    ship_order,
+    deliver_order
+    
     
 
 
@@ -53,6 +56,16 @@ class PaymentRequest(BaseModel):
     provider:Literal["eSewa","Khalti"]
     transaction_id:str=Field(... ,min_length=3)
     amount: float = Field(..., gt=0)
+
+class OrderConfirmRequest(BaseModel):
+    customer_name: str = Field(..., min_length=2, max_length=100)
+    phone: str = Field(..., pattern=r"^(98|97)\d{8}$")  # Validates Nepali 10-digit mobile number!
+    address: str = Field(..., min_length=3, max_length=200)
+    payment_method: Literal["COD", "ONLINE"] = "COD"
+
+
+
+
 @app.get("/")
 def health_check():
     return {"status": "ok", "message": "AI Customer Order API is running", "docs": "/docs"}
@@ -199,17 +212,87 @@ def cancel_order(order_id :int ):
            "stock_restored":result["stock_restored"],}
    
 @app.post("/orders/{order_id}/confirm")
-def confirm_customer_order(order_id:int):
-    result=confirmed_order(order_id)
+def confirm_customer_order(order_id:int, payload: OrderConfirmRequest):
+    result=confirmed_order(
+        order_id,
+        customer_name=payload.customer_name,
+        phone=payload.phone,
+        address=payload.address,
+        payment_method=payload.payment_method,
+
+
+        )
+    
+
     if not result["success"]:
 
         if "missing" in result["error"].lower():
              raise HTTPException(status_code=404,detail=result["error"])
         
         raise HTTPException(status_code=400,detail=result["error"])
-    
-    return{
+    if payload.payment_method == "COD":
+        instructions = f"Delivery to {payload.address}. Pay Rs.{result['total_price']} Cash on Delivery."
+    else:
+        instructions = f"Delivery to {payload.address}. Please proceed with online payment for Rs.{result['total_price']}."
+    return {
         "status": "order_confirmed",
-        "reply": f"Order #{result['order_id']} for {result['quantity']}x {result['product']} is confirmed! Total: Rs. {result['total_price']}.",
+        "reply": f"Thank you {result['customer']}! Order #{result['order_id']} for {result['quantity']}x {result['product']} is confirmed. {instructions}",
         "order": result,
     }
+@app.get("/track/{order_id}")
+def track_order(order_id: int):
+    order = get_order_by_id(order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    # Friendly human status messages for the customer
+    status_messages = {
+        "QUOTED": "Quote generated. Awaiting customer confirmation.",
+        "PENDING": f"Order Confirmed! Packing your parcel for delivery to {order.get('address') or 'your address'}.",
+        "SHIPPED": f"Parcel is on the way with courier to {order.get('address')}!",
+        "DELIVERED": "Package successfully delivered! Thank you for shopping with us.",
+    }
+
+    current_status = order["status"]
+    tracking_message = status_messages.get(current_status, f"Order status: {current_status}")
+
+    return {
+        "order_id": order["order_id"],
+        "customer": order["customer"],
+        "product": order["product"],
+        "quantity": order["quantity"],
+        "total_price": order["quantity"] * order["price"],
+        "destination": order.get("address"),
+        "payment_method": order.get("payment_method", "COD"),
+        "status": current_status,
+        "tracking_update": tracking_message,
+    }
+
+@app.post("/orders/{order_id}/ship", dependencies=[Depends(verify_api_key)])
+def dispatch_order(order_id: int):
+    result = ship_order(order_id)
+    if not result["success"]:
+        if "not found" in result["error"].lower():
+            raise HTTPException(status_code=404, detail=result["error"])
+        raise HTTPException(status_code=400, detail=result["error"])
+
+    return {
+        "status": "shipped",
+        "reply": f"Order #{order_id} has been dispatched with courier!",
+        "order": result,
+    }
+
+
+@app.post("/orders/{order_id}/deliver", dependencies=[Depends(verify_api_key)])
+def mark_delivered(order_id: int):
+    result = deliver_order(order_id)
+    if not result["success"]:
+        if "not found" in result["error"].lower():
+            raise HTTPException(status_code=404, detail=result["error"])
+        raise HTTPException(status_code=400, detail=result["error"])
+
+    reply = f"Order #{order_id} delivered successfully!"
+    if result.get("payment_collected"):
+        reply += " Cash on Delivery (COD) collected and recorded automatically."
+
+    return {"status": "delivered", "reply": reply, "order": result}

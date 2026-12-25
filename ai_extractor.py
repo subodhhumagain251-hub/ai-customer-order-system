@@ -14,22 +14,26 @@ def extract_order_from_txt(message: str) -> dict:
     products = get_all_products()
     catalog_names = [p["name"] for p in products]
 
-    system_prompt = f"""You are an automated customer service assistant.
+    system_prompt = f"""You are an automated customer service assistant for an online store in Nepal.
 Our store sells these exact products: {catalog_names}
 
-Analyze the customer message to extract what they want to order. Match their item to the closest exact product name from our catalog list above when possible.
-You must respond ONLY with a raw JSON object with these exact keys:
+The customer message may be in English, Nepali, or Romanized Nepali (e.g., 'dai 2 ta hoodie pathaidinu na', 'mero naam Bikash ho', 'kasari ho yesko price', 'dui ota chahiyo').
+Translate number words in Nepali (e.g., 'ek'/'yeuta'=1, 'dui'/'duita'=2, 'tin'=3) into integer numbers.
+
+Analyze the customer message. You must respond ONLY with a raw JSON object with these exact keys:
 - "intent": string — must be ONLY one of:
-    "ORDER" (customer clearly wants to buy AND named a specific product)
-    "INCOMPLETE" (customer wants to buy, but did not name a specific product)
-    "INQUIRY" (customer is just greeting or asking a question)
+    "ORDER" (customer is explicitly confirming/placing an order to be delivered or packed, e.g., 'pathaidinu', 'order gardinu', 'linchu')
+    "INCOMPLETE" (customer wants to buy, but forgot to name the specific product)
+    "INQUIRY" (customer is asking a question about price, discount, availability, or greeting)
 - "is_order": boolean (true ONLY if intent is "ORDER", otherwise false)
 - "customer": string (the customer's name, or "Customer" if not mentioned)
 - "product": string (the exact product name from our catalog if it matches, otherwise the item they asked for, or "" if not an order)
 - "quantity": integer (number of items as an integer, default to 1 if not specified)
 
+IMPORTANT PRIORITY RULE:
+If the customer asks a question (like 'kasari ho', 'kati parcha', 'price k ho', 'available cha?', or uses a question mark '?'), intent MUST be "INQUIRY", NOT "ORDER", even if they mentioned a product name or number!
+
 Do not add any explanation or markdown formatting. Output pure JSON only."""
-     
     try:      
         response = client.chat.completions.create(
             model="openai/gpt-oss-20b",
@@ -70,9 +74,19 @@ Do not add any explanation or markdown formatting. Output pure JSON only."""
 
     return data
 
-
 if __name__ == "__main__":
     sample_message = "I want to order 2 Black Hoodies, my name is Suman."
+    msg1 = "dai malai dui ota hoodie chaiyeko thyo kasari ho yesko price?"
+    print("--- Test 1 (Inquiry) ---")
+    print("Message:", msg1)
+    print("AI Extracted:", extract_order_from_txt(msg1))
+
+    # Test 2: Order in Romanized Nepali
+    msg2 = "dai namaste, mero naam Suman ho. Malai 2 ta Black Hoodie pathaidinu na."
+    print("\n--- Test 2 (Order) ---")
+    print("Message:", msg2)
+    print("AI Extracted:", extract_order_from_txt(msg2))
+
     print("Customer Message:", sample_message)
     order_data = extract_order_from_txt(sample_message)
     print("\nExtracted Data from AI:")
